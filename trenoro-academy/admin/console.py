@@ -33,7 +33,8 @@ def load_draft(folder):
 def publisher(command, *args):
     backend = ROOT / "backend"
     env = os.environ.copy()
-    result = subprocess.run(["node","--env-file-if-exists=.env","knowledge.mjs",command,*map(str,args)],
+    cli = ["usage-report.mjs"] if command == "usage" else ["knowledge.mjs",command,*map(str,args)]
+    result = subprocess.run(["node","--env-file-if-exists=.env",*cli],
                             cwd=backend,env=env,capture_output=True,text=True,timeout=3600)
     if result.returncode:
         raise RuntimeError("La operación no se completó. Revisá la configuración, el registro de publicaciones y el estado de limpieza antes de reintentar.")
@@ -77,6 +78,7 @@ class Console:
         ttk.Button(bar,text="Retirar fragmento",command=self.revoke).pack(side="left")
         ttk.Button(bar,text="Laboratorio",command=self.lab).pack(side="left",padx=6)
         ttk.Button(bar,text="Publicaciones",command=self.publications).pack(side="left")
+        ttk.Button(bar,text="Consumo",command=self.usage_report).pack(side="left",padx=6)
         ttk.Label(frame,text="Local y privado. No subir borradores ni credenciales a GitHub.").pack(anchor="w",pady=8)
     def job(self,fn,done):
         if self.busy:return
@@ -185,6 +187,9 @@ class Console:
         plan=askstring("Membresía","basic / pro / elite",initialvalue="basic")
         if plan not in ("basic","pro","elite"):return
         self.job(lambda:publisher("query",plan,question),lambda result:self.show_result("Resultado del tutor",result))
+    def usage_report(self):
+        if self.busy:return
+        self.job(lambda:publisher("usage"),lambda result:self.show_result("Consumo mensual (UTC)",result))
     def publications(self):
         if self.busy:return
         self.job(lambda:publisher("list"),lambda result:self.show_result("Registro de publicaciones",result))
