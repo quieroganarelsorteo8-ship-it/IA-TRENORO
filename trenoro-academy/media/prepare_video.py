@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 import math
-import re
 import shutil
 import subprocess
 import tempfile
@@ -19,7 +18,10 @@ def digest(path):
 def draft_segments(items, lesson, level):
     if not isinstance(lesson, str) or not 1 <= len(lesson.strip()) <= 160 or type(level) is not int or level not in (1, 2, 3):
         raise ValueError("Invalid lesson or level")
+    if not isinstance(items, list):
+        raise ValueError("Transcript must be a list of segments")
     drafts = []
+    previous_start = previous_end = 0.0
     start = None
     end = 0
     parts = []
@@ -31,10 +33,13 @@ def draft_segments(items, lesson, level):
                                endSeconds=math.ceil(end), text=text, approved=False))
         start, parts = None, []
     for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            raise ValueError("Invalid transcript segment")
         a, b = float(item["start"]), float(item["end"])
         text = " ".join(item["text"].split())
-        if not math.isfinite(a) or not math.isfinite(b) or a < 0 or b < a or (start is not None and a < start):
-            raise ValueError("Invalid timestamps")
+        if not math.isfinite(a) or not math.isfinite(b) or a < 0 or b < a or a < previous_start or b < previous_end:
+            raise ValueError("Invalid or out-of-order timestamps")
+        previous_start, previous_end = a, b
         if not text:
             continue
         if len(text) > 2500:
@@ -65,9 +70,9 @@ def prepare(video, output, lesson, level, model=None, transcript=None, frame_int
         raise ValueError("Choose exactly one local Whisper model or existing transcript")
     if model is not None and not Path(model).is_dir():
         raise ValueError("Whisper model must be an existing local directory")
-    if not 1 <= len(lesson.strip()) <= 160 or level not in (1, 2, 3):
+    if not isinstance(lesson, str) or not 1 <= len(lesson.strip()) <= 160 or type(level) is not int or level not in (1, 2, 3):
         raise ValueError("Invalid lesson or level")
-    probe = json.loads(run(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(video)]))
+    probe = json.loads(run(["ffprobe","-v","error","-protocol_whitelist","file,pipe","-show_streams","-show_format","-of","json",str(video)]))
     duration = float(probe["format"]["duration"])
     types = {s["codec_type"] for s in probe["streams"]}
     if not math.isfinite(duration) or not 0 < duration <= 14400 or not {"audio","video"} <= types:
@@ -76,17 +81,17 @@ def prepare(video, output, lesson, level, model=None, transcript=None, frame_int
     work = Path(tempfile.mkdtemp(prefix=".trenoro-draft-", dir=output.parent))
     try:
         audio = work / "audio.wav"
-        run(["ffmpeg","-nostdin","-v","error","-i",str(video),"-map","0:a:0","-vn","-ac","1","-ar","16000","-c:a","pcm_s16le",str(audio)])
+        run(["ffmpeg","-nostdin","-v","error","-protocol_whitelist","file,pipe","-i",str(video),"-map","0:a:0","-vn","-ac","1","-ar","16000","-c:a","pcm_s16le",str(audio)])
         frames = work / "frames"
         frames.mkdir()
         # Sample actual frames near the indicated times; these are review aids, not interpreted facts.
         timestamps = list(range(0, math.ceil(duration), frame_interval))
         for stamp in timestamps:
-            run(["ffmpeg","-nostdin","-v","error","-ss",str(stamp),"-i",str(video),"-map","0:v:0","-frames:v","1","-vf","scale=960:-2","-q:v","3",str(frames / f"{stamp:06d}.jpg")])
+            run(["ffmpeg","-nostdin","-v","error","-protocol_whitelist","file,pipe","-ss",str(stamp),"-i",str(video),"-map","0:v:0","-frames:v","1","-vf","scale=960:-2","-q:v","3",str(frames / f"{stamp:06d}.jpg")])
         items = json.loads(Path(transcript).read_text(encoding="utf-8")) if transcript else transcribe(audio, model)
-        if any(float(item["end"]) > duration + 1 for item in items):
-            raise ValueError("Transcript timestamp exceeds media duration")
         drafts = draft_segments(items, lesson, level)
+        if any(float(item["end"]) > duration + 0.25 for item in items):
+            raise ValueError("Transcript timestamp exceeds media duration")
         (work / "draft.json").write_text(json.dumps(drafts, ensure_ascii=False, indent=2), encoding="utf-8")
         manifest = dict(sourceSha256=digest(video), durationSeconds=duration,
                         lesson=lesson.strip(), level=level, status="review_required",
