@@ -5,7 +5,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent
 commands = [
-    (root / "backend", ["node", "--test", "tutor.test.mjs", "lab.test.mjs", "knowledge.test.mjs", "usage.test.mjs"]),
+    (root / "backend", ["node", "--test", "tutor.test.mjs", "lab.test.mjs", "knowledge.test.mjs", "usage.test.mjs", "evaluation.test.mjs"]),
     (root / "media", [sys.executable, "-m", "unittest", "-v", "test_prepare_video"]),
     (root / "admin", [sys.executable, "-m", "unittest", "-v", "test_review"]),
 ]
