@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveLevel, workspaces, approvedResults, answerFromSources, queryTutor, REFUSAL, makeServer } from './tutor.mjs';
+import { resolveLevel, workspaces, approvedResults, answerFromSources, queryTutor, REFUSAL, makeServer, approvedExcerpt } from './tutor.mjs';
 
 const entry = (level, marker) => ({ marker, level, published: true, lesson: 'Lesson ' + level, startSeconds: 42, text: 'Texto aprobado de la lección número ' + level + ' con suficiente longitud.' });
 const registry = [entry(1,'basic-doc'), entry(2,'pro-doc'), entry(3,'elite-doc'), {...entry(1,'revoked'),published:false}];
@@ -53,4 +53,13 @@ test('untrusted HTTP origin and unauthenticated calls rejected',async()=>{
     assert.equal((await fetch(url,{method:'POST',headers:{...headers,Origin:'https://attacker.example'},body})).status,403);
     assert.equal((await fetch(url,{method:'POST',headers,body})).status,401);
   } finally { await new Promise(resolve=>server.close(resolve)); }
+});
+
+test('AnythingLLM metadata headers never reach users, even when prefixed by embedder',()=>{
+  const record = registry[0];
+  const raw = 'passage: <document_metadata>\nsourceDocument: '+record.marker+'\npublished: today\n</document_metadata>\n\n'+record.text;
+  assert.equal(approvedExcerpt(raw,record.text),record.text);
+  const found = approvedResults([{...row(record),text:raw}],registry,1,0.65);
+  assert.equal(found[0].text,record.text);
+  assert.equal(approvedExcerpt(raw+' EXTRA',record.text),'');
 });
