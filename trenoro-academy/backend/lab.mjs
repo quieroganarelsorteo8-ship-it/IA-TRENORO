@@ -22,7 +22,7 @@ export async function startLab() {
  await writeFile(registry,JSON.stringify(fixtures),{mode:0o600});
  const secret=randomBytes(24).toString('hex');
  const tokens=Object.fromEntries(plans.map(p=>[p,randomBytes(24).toString('hex')]));
- const env={KNOWLEDGE_REGISTRY:registry,ANYTHINGLLM_API_KEY:secret,MEMBERSHIP_SERVICE_KEY:secret,RAG_SCORE_THRESHOLD:'0.65'};
+ const env={USAGE_DB:join(dir,'usage.sqlite'),KNOWLEDGE_REGISTRY:registry,ANYTHINGLLM_API_KEY:secret,MEMBERSHIP_SERVICE_KEY:secret,RAG_SCORE_THRESHOLD:'0.65'};
  const spaces=workspaces(env);
  const upstream=createServer(async(req,res)=>{
    if(req.method!=='POST') return json(res,405,{});
