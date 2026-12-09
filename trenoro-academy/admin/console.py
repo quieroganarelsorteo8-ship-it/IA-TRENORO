@@ -13,6 +13,7 @@ from tkinter import Tk, StringVar, BooleanVar, Text, filedialog, messagebox, ttk
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "media"))
 from prepare_video import prepare, digest
+from review import load_review, save_review, edit_decision, approved_payload, write_json
 
 def load_draft(folder):
     folder = Path(folder)
@@ -29,33 +30,6 @@ def load_draft(folder):
             raise ValueError("Marcas de tiempo inválidas")
     return manifest, rows
 
-def approved_payload(rows, decisions):
-    if len(rows) != len(decisions):
-        raise ValueError("Revisión incompleta")
-    result = []
-    for row, decision in zip(rows, decisions):
-        if decision["state"] not in ("approved","rejected"):
-            raise ValueError("Revisá cada fragmento antes de publicar")
-        if decision["state"] == "rejected":
-            continue
-        text = " ".join(unicodedata.normalize("NFKC", decision["text"]).split())
-        if not 25 <= len(text) <= 2500:
-            raise ValueError("Cada fragmento aprobado debe contener entre 25 y 2500 caracteres")
-        result.append({**row, "text":text, "approved":True})
-    if not result:
-        raise ValueError("No hay fragmentos aprobados")
-    return result
-
-def write_json(path, data):
-    path = Path(path)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".review-")
-    try:
-        with os.fdopen(fd,"w",encoding="utf-8") as f:
-            json.dump(data,f,ensure_ascii=False,indent=2)
-        os.replace(name,path)
-    finally:
-        if os.path.exists(name): os.unlink(name)
-
 def publisher(command, *args):
     backend = ROOT / "backend"
     env = os.environ.copy()
@@ -70,6 +44,7 @@ class Console:
     def __init__(self, root):
         self.root=root; root.title("TRENORO AI — Administración local")
         root.geometry("900x720")
+        root.protocol("WM_DELETE_WINDOW",self.close)
         self.folder=None; self.rows=[]; self.decisions=[]; self.index=0; self.busy=False
         self.video=StringVar(); self.lesson=StringVar(); self.level=StringVar(value="1")
         self.model=StringVar(); self.transcript=StringVar(); self.status=StringVar(value="Sin borrador")
@@ -101,6 +76,8 @@ class Console:
         ttk.Button(bar,text="Exportar aprobados",command=self.export).pack(side="left")
         ttk.Button(bar,text="Publicar en AnythingLLM",command=self.publish).pack(side="left",padx=6)
         ttk.Button(bar,text="Retirar fragmento",command=self.revoke).pack(side="left")
+        ttk.Button(bar,text="Laboratorio",command=self.lab).pack(side="left",padx=6)
+        ttk.Button(bar,text="Publicaciones",command=self.publications).pack(side="left")
         ttk.Label(frame,text="Local y privado. No subir borradores ni credenciales a GitHub.").pack(anchor="w",pady=8)
     def job(self,fn,done):
         if self.busy:return
@@ -121,7 +98,7 @@ class Console:
         self.busy=False;self.status.set("Operación no completada")
         messagebox.showerror("TRENORO",msg)
     def process(self):
-        if self.busy:return
+        if self.busy or (self.rows and not self.save_review()):return
         try:
             video=Path(self.video.get()); lesson=self.lesson.get(); level=int(self.level.get())
             model=self.model.get() or None; transcript=self.transcript.get() or None
@@ -133,22 +110,16 @@ class Console:
             self.job(lambda:prepare(video,target,lesson,level,model,transcript),lambda _:self.load(target))
         except Exception as e:self.fail(str(e))
     def open_draft(self):
-        if self.busy:return
+        if self.busy or (self.rows and not self.save_review()):return
         folder=filedialog.askdirectory()
         if folder:
             try:self.load(Path(folder))
             except Exception as e:self.fail(str(e))
     def load(self,folder):
-        self.manifest,self.rows=load_draft(folder); self.folder=folder;self.index=0
-        self.decisions=[{"state":"pending","text":r["text"]} for r in self.rows]
-        review = folder / "review.json"
-        if review.exists():
-            saved = json.loads(review.read_text(encoding="utf-8"))
-            if saved.get("draft") != self.rows or len(saved.get("decisions", [])) != len(self.rows):
-                raise ValueError("La revisión guardada no coincide con el borrador")
-            if any(not isinstance(d,dict) or d.get("state") not in ("pending","approved","rejected") or not isinstance(d.get("text"),str) for d in saved["decisions"]):
-                raise ValueError("Revisión guardada inválida")
-            self.decisions=saved["decisions"]
+        manifest,rows=load_draft(folder)
+        decisions=load_review(folder,rows)
+        self.manifest,self.rows,self.decisions=manifest,rows,decisions
+        self.folder=folder;self.index=0
         self.status.set("Borrador listo para revisión");self.show()
     def show(self):
         if not self.rows:return
@@ -157,10 +128,11 @@ class Console:
         self.editor.delete("1.0","end");self.editor.insert("1.0",d["text"])
     def capture(self):
         d=self.decisions[self.index];text=self.editor.get("1.0","end-1c")
-        if text!=d["text"]:d.update(text=text,state="pending")
+        edit_decision(d,text)
     def move(self,n):
         if self.busy or not self.rows:return
-        self.capture();self.save_review();self.index=max(0,min(len(self.rows)-1,self.index+n));self.show()
+        if not self.save_review():return
+        self.index=max(0,min(len(self.rows)-1,self.index+n));self.show()
     def mark(self,state):
         if self.busy or not self.rows:return
         self.capture();self.decisions[self.index]["state"]=state;self.save_review();self.show()
@@ -168,9 +140,16 @@ class Console:
         if self.busy or not self.rows:return
         try:
             self.capture()
-            write_json(self.folder/"review.json",{"draft":self.rows,"decisions":self.decisions})
+            save_review(self.folder,self.rows,self.decisions)
             self.status.set("Revisión guardada localmente")
-        except Exception as e:self.fail(str(e))
+            return True
+        except Exception as e:self.fail(str(e));return False
+    def close(self):
+        if self.busy:
+            messagebox.showwarning("TRENORO","Esperá a que termine la operación antes de cerrar.")
+            return
+        if self.rows and not self.save_review():return
+        self.root.destroy()
     def frames(self):
         if not self.folder:return
         folder=self.folder/"frames"
@@ -191,7 +170,7 @@ class Console:
         if self.busy:return
         try:
             data=self.payload()
-            self.save_review()
+            if not self.save_review():return
             if not messagebox.askyesno("Confirmar",f"Publicar {len(data)} fragmentos de nivel {self.manifest['level']} en los espacios autorizados?"):return
             def task():
                 with tempfile.TemporaryDirectory() as tmp:
@@ -199,6 +178,22 @@ class Console:
                     return publisher("publish",path)
             self.job(task,lambda _:self.status.set("Publicación completada; verificá las consultas en el tutor"))
         except Exception as e:self.fail(str(e))
+    def lab(self):
+        if self.busy:return
+        from tkinter.simpledialog import askstring
+        question=askstring("Laboratorio privado","Pregunta de prueba (material publicado)")
+        if not question:return
+        plan=askstring("Membresía","basic / pro / elite",initialvalue="basic")
+        if plan not in ("basic","pro","elite"):return
+        self.job(lambda:publisher("query",plan,question),lambda result:self.show_result("Resultado del tutor",result))
+    def publications(self):
+        if self.busy:return
+        self.job(lambda:publisher("list"),lambda result:self.show_result("Registro de publicaciones",result))
+    def show_result(self,title,result):
+        from tkinter import Toplevel
+        window=Toplevel(self.root);window.title(title);window.geometry("720x480")
+        text=Text(window,wrap="word");text.pack(fill="both",expand=True)
+        text.insert("1.0",result);text.configure(state="disabled")
     def revoke(self):
         if self.busy:return
         from tkinter.simpledialog import askstring
