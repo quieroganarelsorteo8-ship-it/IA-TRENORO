@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { makeAccountServer } from './accounts.mjs';
 const derive=promisify(scrypt);
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const token=()=>randomBytes(32).toString('base64url');
@@ -31,6 +32,7 @@ export function openIdentity(path, clock=()=>Date.now()){
     return {uid,email,verificationToken:challenge(uid,'verify')};
    });
   },
+  verificationRequest(email){const u=db.prepare('SELECT id,email FROM users WHERE email=? AND verified=0').get(emailKey(email));return u?tx(()=>({email:u.email,verificationToken:challenge(u.id,'verify')})):null;},
   verify(raw){
    if(typeof raw!=='string'||raw.length!==43)return false;
    return tx(()=>{const c=db.prepare("SELECT uid FROM challenges WHERE hash=? AND kind='verify' AND expires>?").get(digest(raw),clock());if(!c)return false;
@@ -70,6 +72,7 @@ export function openIdentity(path, clock=()=>Date.now()){
    db.prepare('INSERT INTO entitlements VALUES(?,?,?,1) ON CONFLICT(uid) DO UPDATE SET plan=excluded.plan,expires=excluded.expires,active=1').run(uid,plan,expires);
   },
   revoke(uid){db.prepare('UPDATE entitlements SET active=0 WHERE uid=?').run(uid);},
+  listUsers(){return db.prepare('SELECT u.id,u.email,u.verified,e.plan,e.expires,e.active FROM users u LEFT JOIN entitlements e ON e.uid=u.id ORDER BY u.email').all();},
   close(){db.close();}
  };
 }
@@ -88,12 +91,18 @@ export function makeIdentityServer(store,env=process.env){
 async function main(){
  const [command,...args]=process.argv.slice(2);
  const store=openIdentity(process.env.IDENTITY_DB||'/identity/identity.sqlite');
- if(command==='serve'){makeIdentityServer(store).listen(Number(process.env.IDENTITY_PORT||8081),process.env.IDENTITY_HOST||'127.0.0.1');return;}
+ if(command==='serve'){
+  const accounts=process.env.ACCOUNTS_ENABLED==='true'?makeAccountServer(store):null;
+  makeIdentityServer(store).listen(Number(process.env.IDENTITY_PORT||8081),process.env.IDENTITY_HOST||'127.0.0.1');
+  if(accounts)accounts.listen(Number(process.env.ACCOUNTS_PORT||8082),process.env.IDENTITY_HOST||'127.0.0.1');
+  return;
+ }
  try{
   // Private operator CLI only. Never expose grants or verification tokens to students.
   if(command==='grant')store.grant(args[0],args[1],Date.parse(args[2]));
   else if(command==='revoke')store.revoke(args[0]);
-  else throw Error('Use serve | grant USER_ID PLAN ISO_EXPIRY | revoke USER_ID');
+  else if(command==='list')console.log(JSON.stringify(store.listUsers(),null,2));
+  else throw Error('Use serve | list | grant USER_ID PLAN ISO_EXPIRY | revoke USER_ID');
  }finally{store.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await main();
