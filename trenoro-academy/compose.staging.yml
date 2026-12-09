@@ -1,0 +1,67 @@
+# Local staging only. No production credentials or public ports.
+name: trenoro-academy-staging
+services:
+  anythingllm:
+    image: ${ANYTHINGLLM_IMAGE:?Set an explicitly reviewed AnythingLLM image tag or digest}
+    environment:
+      STORAGE_DIR: /app/server/storage
+      SERVER_PORT: "3001"
+      EMBEDDING_ENGINE: ollama
+      EMBEDDING_BASE_PATH: http://ollama:11434
+      EMBEDDING_MODEL_PREF: bge-m3
+      EMBEDDING_MODEL_MAX_CHUNK_LENGTH: "2000"
+      VECTOR_DB: lancedb
+      LLM_PROVIDER: ollama
+      OLLAMA_BASE_PATH: http://ollama:11434
+      OLLAMA_MODEL_PREF: unused
+      DISABLE_TELEMETRY: "true"
+      DISABLE_METRICS_ENDPOINT: "true"
+      EMBED_REQUIRE_ALLOWLIST: "true"
+      TARGET_OCR_LANG: eng,spa
+      JWT_SECRET: ${RAG_JWT_SECRET:?Set a unique secret}
+    volumes:
+      - rag_storage:/app/server/storage
+    ports:
+      - "127.0.0.1:3001:3001"
+    networks: [private]
+  ollama:
+    image: ${OLLAMA_IMAGE:?Set an explicitly reviewed Ollama image tag or digest}
+    volumes:
+      - model_storage:/root/.ollama
+    networks: [private]
+  tutor:
+    build:
+      context: .
+    env_file: backend/.env.staging
+    environment:
+      ANYTHINGLLM_URL: http://anythingllm:3001
+      KNOWLEDGE_REGISTRY: /data/knowledge.json
+      USAGE_DB: /data/usage.sqlite
+      AI_GENERATION_MODE: extractive
+      MONTHLY_BUDGET_MICROUSD: "0"
+      MEMBERSHIP_VERIFY_URL: http://identity:8081/verify
+    volumes:
+      - academy_data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [private]
+  identity:
+    build:
+      context: .
+    command: ["node","backend/identity.mjs","serve"]
+    env_file: backend/.env.staging
+    environment:
+      IDENTITY_DB: /identity/identity.sqlite
+      IDENTITY_HOST: 0.0.0.0
+      IDENTITY_PORT: "8081"
+    volumes:
+      - identity_data:/identity
+    networks: [private]
+networks:
+  private:
+    driver: bridge
+volumes:
+  rag_storage:
+  model_storage:
+  academy_data:
+  identity_data:
