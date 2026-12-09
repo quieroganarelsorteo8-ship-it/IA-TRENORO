@@ -1,5 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createUsage } from './usage.mjs';
+import { selectEvidence } from './generation.mjs';
 
 export const PLANS = Object.freeze({ basic: 1, pro: 2, elite: 3 });
 export const SUPPORT = 'trenorosoporte@gmail.com';
@@ -66,7 +68,7 @@ export async function authenticate(req, env = process.env, fetcher = fetch) {
   if (!response.ok) throw new Error('Membership service unavailable');
   return response.json();
 }
-export async function queryTutor(question, account, { env = process.env, fetcher = fetch, loadRegistry = async () => JSON.parse(await readFile(env.KNOWLEDGE_REGISTRY || '/data/knowledge.json', 'utf8')) } = {}) {
+export async function queryTutor(question, account, { env = process.env, fetcher = fetch, loadRegistry = async () => JSON.parse(await readFile(env.KNOWLEDGE_REGISTRY || '/data/knowledge.json', 'utf8')), usage = null } = {}) {
   const level = resolveLevel(account);
   if (!level) return { status: 403, body: { answer: 'Necesitás una mentoría activa. Soporte: ' + SUPPORT, sources: [] } };
   if (typeof question !== 'string' || question.trim().length < 3 || question.length > 1500) return { status: 400, body: { answer: 'Escribí una pregunta de entre 3 y 1500 caracteres.', sources: [] } };
@@ -76,7 +78,9 @@ export async function queryTutor(question, account, { env = process.env, fetcher
   if (!Array.isArray(registry)) throw new Error('Invalid knowledge registry');
   const workspace = workspaces(env)[level - 1];
   const data = await api('/workspace/' + workspace + '/vector-search', { query: question.trim(), topN: 6, scoreThreshold: threshold }, env, fetcher);
-  return { status: 200, body: answerFromSources(approvedResults(data.results, registry, level, threshold)) };
+  const sources = approvedResults(data.results, registry, level, threshold);
+  const selected = await selectEvidence(question, sources, {env, usage});
+  return { status: 200, body: answerFromSources(selected.sources), mode: selected.mode };
 }
 function send(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -93,7 +97,8 @@ async function readBody(req) {
 }
 export function makeServer(env = process.env) {
   const rate = new Map();
-  return createServer(async (req, res) => {
+  let usage;
+  const server = createServer(async (req, res) => {
     const origin = req.headers.origin;
     if (origin && origin !== env.ACADEMY_ORIGIN) return send(res, 403, { answer: 'Origen no autorizado.', sources: [] });
     if (origin) {
@@ -119,10 +124,18 @@ export function makeServer(env = process.env) {
       let body;
       try { body = await readBody(req); } catch { return send(res, 400, { answer: 'Consulta inválida.', sources: [] }); }
       if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => k !== 'question')) return send(res, 400, { answer: 'Solo se admiten preguntas de texto.', sources: [] });
-      const result = await queryTutor(body.question, account, { env });
-      return send(res, result.status, result.body);
+      if (typeof body.question !== 'string' || body.question.trim().length < 3 || body.question.length > 1500) return send(res,400,{answer:'Escribí una pregunta de entre 3 y 1500 caracteres.',sources:[]});
+      usage ??= createUsage(env);
+      if (!usage.admit(account.userId)) return send(res,429,{answer:'Alcanzaste el límite diario de consultas. Volvé mañana (00:00 UTC).',sources:[]});
+      try {
+        const result = await queryTutor(body.question, account, { env, usage });
+        usage.record(result.body.sources.length ? 'answers' : 'refusals', result.mode || 'free');
+        return send(res, result.status, result.body);
+      } catch (error) { usage.record('errors'); throw error; }
     } catch { return send(res, 503, { answer: 'El tutor no está disponible. Contactá a ' + SUPPORT + '.', sources: [] }); }
   });
+  server.on('close',()=>usage?.close());
+  return server;
 }
 if (process.argv[1] && import.meta.url === new URL('file://' + process.argv[1]).href) {
   makeServer().listen(Number(process.env.PORT || 8080), '0.0.0.0');
