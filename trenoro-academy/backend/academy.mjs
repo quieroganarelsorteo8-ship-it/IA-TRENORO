@@ -18,6 +18,7 @@ export function openAcademy(path){
   },
   publish(id,flag){if(!validId(id)||typeof flag!=='boolean')throw Error('Invalid lesson');if(!db.prepare('UPDATE lessons SET published=? WHERE id=?').run(flag?1:0,id).changes)throw Error('Unknown lesson');},
   catalog(uid,level){return db.prepare('SELECT l.id,l.module,l.title,l.level,l.duration,l.position,MIN(l.duration,COALESCE(p.seconds,0)) AS resumeSeconds FROM lessons l LEFT JOIN progress p ON p.lesson=l.id AND p.uid=? WHERE l.published=1 AND l.level<=? ORDER BY l.module,l.position,l.id').all(uid,level).map(l=>({...l,completed:l.resumeSeconds>=Math.ceil(l.duration*.95)}));},
+  listLessons(){return db.prepare('SELECT * FROM lessons ORDER BY module,position,id').all();},
   lesson:visible,
   progress(uid,level,id,seconds){
    const l=visible(id,level);if(!l)return null;
@@ -80,8 +81,12 @@ async function main(){
  if(command==='serve'){makeAcademyServer(store).listen(Number(process.env.ACADEMY_PORT||8083),process.env.ACADEMY_HOST||'127.0.0.1');return;}
  try{
   if(command==='save'){const {readFile}=await import('node:fs/promises');store.saveLesson(JSON.parse(await readFile(arg,'utf8')));}
-  else if(command==='publish'&&['true','false'].includes(flag))store.publish(arg,flag==='true');
-  else throw Error('Use serve | save lesson.json | publish ID true/false');
+  else if(command==='publish'&&['true','false'].includes(flag)){
+   if(flag==='true'){const lesson=store.listLessons().find(l=>l.id===arg);if(!lesson)throw Error('Unknown lesson');const file=mediaPath(process.env.ACADEMY_MEDIA_ROOT||'/media',lesson.video);if(!statSync(file).size)throw Error('Empty media');}
+   store.publish(arg,flag==='true');
+  }
+  else if(command==='list')console.log(JSON.stringify(store.listLessons(),null,2));
+  else throw Error('Use serve | list | save lesson.json | publish ID true/false');
  }finally{store.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await main();
