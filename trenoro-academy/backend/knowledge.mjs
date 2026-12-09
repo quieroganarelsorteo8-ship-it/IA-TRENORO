@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir, rename, rmdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { api, workspaces, normalize } from './tutor.mjs';
+import { api, workspaces, normalize, approvedExcerpt } from './tutor.mjs';
 const env = process.env;
 const file = env.KNOWLEDGE_REGISTRY || '/data/knowledge.json';
 const spaces = workspaces(env);
@@ -58,7 +58,7 @@ async function publish(segment, registry) {
       if (!result.workspace || result.message) throw new Error('Embedding update failed');
       // Verify that the approved document is actually retrievable and retains its marker.
       const probe = await api('/workspace/' + slug + '/vector-search', { query: text, topN: 10, scoreThreshold: 0 });
-      if (!probe.results?.some(r => r.metadata?.title === marker && typeof r.text === 'string' && normalize(r.text).length >= 25 && text.includes(normalize(r.text)))) throw new Error('Embedding verification failed for ' + slug);
+      if (!probe.results?.some(r => r.metadata?.title === marker && approvedExcerpt(r.text, text))) throw new Error('Embedding verification failed for ' + slug);
     }
     registry.push({ marker, lesson: segment.lesson.trim(), level: segment.level, startSeconds: segment.startSeconds, text, published: true, locations });
     await save(registry);
