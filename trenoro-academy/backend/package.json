@@ -1,0 +1,13 @@
+{
+  "name": "trenoro-academy-backend",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tutor.test.mjs",
+    "start": "node --env-file-if-exists=.env tutor.mjs",
+    "bootstrap": "node --env-file-if-exists=.env knowledge.mjs bootstrap"
+  }
+}
