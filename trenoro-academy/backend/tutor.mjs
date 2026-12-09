@@ -13,6 +13,18 @@ export const normalize = text => text.normalize('NFKC').replace(/\s+/gu, ' ').tr
 export function resolveLevel(account) {
   return account && account.active === true && typeof account.userId === 'string' && account.userId.length > 0 && Object.hasOwn(PLANS, account.academyPlan) ? PLANS[account.academyPlan] : 0;
 }
+// AnythingLLM's TextSplitter prepends a document_metadata header to each chunk.
+export function approvedExcerpt(raw, approvedText) {
+  if (typeof raw !== 'string' || typeof approvedText !== 'string') return '';
+  const canonical = normalize(approvedText);
+  const candidates = [normalize(raw)];
+  const start = raw.indexOf('<document_metadata>');
+  const end = raw.indexOf('</document_metadata>');
+  if (start >= 0 && start <= 160 && end > start && end - start <= 2048) {
+    candidates.push(normalize(raw.slice(end + '</document_metadata>'.length)));
+  }
+  return candidates.find(text => text.length >= 25 && canonical.includes(text)) || '';
+}
 export function approvedResults(results, registry, level, threshold) {
   if (!Array.isArray(results) || !Array.isArray(registry)) return [];
   const approved = new Map(registry.filter(d => d.published === true && Number.isInteger(d.level) && d.level >= 1 && d.level <= level).map(d => [d.marker, d]));
@@ -20,8 +32,8 @@ export function approvedResults(results, registry, level, threshold) {
   for (const row of results) {
     const record = approved.get(row?.metadata?.title);
     if (!record || seen.has(record.marker) || typeof row.text !== 'string' || !Number.isFinite(row.score) || row.score < threshold) continue;
-    const text = normalize(row.text);
-    if (!text || text.length < 25 || !normalize(record.text).includes(text)) continue;
+    const text = approvedExcerpt(row.text, record.text);
+    if (!text) continue;
     seen.add(record.marker);
     output.push({ text, lesson: record.lesson, startSeconds: record.startSeconds });
     if (output.length === 2) break;
