@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "media"))
 from prepare_video import prepare, digest
 from review import load_review, save_review, edit_decision, approved_payload, write_json
+from backup import backup, restore
 
 def load_draft(folder):
     folder = Path(folder)
@@ -79,6 +80,9 @@ class Console:
         ttk.Button(bar,text="Laboratorio",command=self.lab).pack(side="left",padx=6)
         ttk.Button(bar,text="Publicaciones",command=self.publications).pack(side="left")
         ttk.Button(bar,text="Consumo",command=self.usage_report).pack(side="left",padx=6)
+        bar=ttk.Frame(frame);bar.pack(fill="x",pady=6)
+        for title,fn in [("Respaldar borradores",self.backup_drafts),("Recuperar borradores",self.restore_drafts),("Respaldar registro",lambda:self.registry_copy("backup")),("Recuperar registro",lambda:self.registry_copy("recover"))]:
+            ttk.Button(bar,text=title,command=fn).pack(side="left",padx=3)
         ttk.Label(frame,text="Local y privado. No subir borradores ni credenciales a GitHub.").pack(anchor="w",pady=8)
     def job(self,fn,done):
         if self.busy:return
@@ -198,6 +202,32 @@ class Console:
         window=Toplevel(self.root);window.title(title);window.geometry("720x480")
         text=Text(window,wrap="word");text.pack(fill="both",expand=True)
         text.insert("1.0",result);text.configure(state="disabled")
+    def backup_drafts(self):
+        if self.busy or (self.rows and not self.save_review()):return
+        source=Path.home()/".trenoro-private"/"drafts"
+        output=filedialog.asksaveasfilename(defaultextension=".zip",filetypes=[("ZIP privado","*.zip")])
+        if output and messagebox.askyesno("Copia privada","La copia no está cifrada. Guardala en almacenamiento privado cifrado. Continuar?"):
+            self.job(lambda:backup(source,Path(output)),lambda _:self.status.set("Copia creada sin sobrescribir archivos"))
+    def restore_drafts(self):
+        if self.busy or (self.rows and not self.save_review()):return
+        archive=filedialog.askopenfilename(filetypes=[("ZIP privado","*.zip")])
+        if not archive:return
+        parent=filedialog.askdirectory(title="Elegí la carpeta que contendrá la recuperación")
+        if not parent:return
+        from uuid import uuid4
+        target=Path(parent)/("trenoro-recuperacion-"+uuid4().hex)
+        self.job(lambda:restore(archive,target),lambda _:messagebox.showinfo("Recuperación aislada",str(target)+"\nAbrí el borrador recuperado para revisarlo. No se publicó contenido."))
+    def registry_copy(self,command):
+        if self.busy:return
+        source=filedialog.askopenfilename(title="Elegí el registro privado o su copia",filetypes=[("JSON","*.json")])
+        if not source:return
+        output=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("JSON privado","*.json")])
+        if not output:return
+        if not messagebox.askyesno("Confirmar","Operación sobre archivos privados. No modifica el registro activo. La salida no está cifrada. Continuar?"):return
+        def task():
+            result=subprocess.run(["node",str(ROOT/"backend"/"registry-backup.mjs"),command,source,output],capture_output=True,text=True,timeout=120)
+            if result.returncode:raise RuntimeError("No se completó la operación; verificá el archivo y que la salida no exista.")
+        self.job(task,lambda _:self.status.set("Archivo privado creado; recuperación requiere aprobación"))
     def revoke(self):
         if self.busy:return
         from tkinter.simpledialog import askstring
