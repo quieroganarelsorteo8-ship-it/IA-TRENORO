@@ -95,7 +95,22 @@ async function readBody(req) {
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
+export function createConcurrencyGate(globalLimit=16,userLimit=2) {
+  if (![globalLimit,userLimit].every(n=>Number.isSafeInteger(n)&&n>=1&&n<=1000)||userLimit>globalLimit) throw Error('Invalid concurrency limits');
+  let active=0;
+  const users=new Map();
+  return {
+    acquire(id) {
+      const count=users.get(id)||0;
+      if(active>=globalLimit||count>=userLimit)return null;
+      active++;users.set(id,count+1);
+      let released=false;
+      return ()=>{if(released)return;released=true;active--;const remaining=users.get(id)-1;if(remaining)users.set(id,remaining);else users.delete(id);};
+    }
+  };
+}
 export function makeServer(env = process.env) {
+  const gate=createConcurrencyGate(Number(env.MAX_CONCURRENT_QUERIES??16),Number(env.MAX_USER_CONCURRENT_QUERIES??2));
   const rate = new Map();
   let usage;
   const server = createServer(async (req, res) => {
@@ -125,6 +140,9 @@ export function makeServer(env = process.env) {
       try { body = await readBody(req); } catch { return send(res, 400, { answer: 'Consulta inválida.', sources: [] }); }
       if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => k !== 'question')) return send(res, 400, { answer: 'Solo se admiten preguntas de texto.', sources: [] });
       if (typeof body.question !== 'string' || body.question.trim().length < 3 || body.question.length > 1500) return send(res,400,{answer:'Escribí una pregunta de entre 3 y 1500 caracteres.',sources:[]});
+      const release=gate.acquire(account.userId);
+      if(!release){res.setHeader('Retry-After','5');return send(res,429,{answer:'El tutor está ocupado. Intentá nuevamente en unos segundos.',sources:[]});}
+      try {
       usage ??= createUsage(env);
       if (!usage.admit(account.userId)) return send(res,429,{answer:'Alcanzaste el límite diario de consultas. Volvé mañana (00:00 UTC).',sources:[]});
       try {
@@ -132,6 +150,7 @@ export function makeServer(env = process.env) {
         usage.record(result.body.sources.length ? 'answers' : 'refusals', result.mode || 'free');
         return send(res, result.status, result.body);
       } catch (error) { usage.record('errors'); throw error; }
+      } finally { release(); }
     } catch { return send(res, 503, { answer: 'El tutor no está disponible. Contactá a ' + SUPPORT + '.', sources: [] }); }
   });
   server.on('close',()=>usage?.close());
