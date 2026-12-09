@@ -49,13 +49,33 @@ services:
     build:
       context: .
     command: ["node","backend/identity.mjs","serve"]
-    env_file: backend/.env.staging
+    env_file: backend/.env.identity.staging
     environment:
       IDENTITY_DB: /identity/identity.sqlite
       IDENTITY_HOST: 0.0.0.0
       IDENTITY_PORT: "8081"
+      ACCOUNTS_PORT: "8082"
+    ports:
+      - "127.0.0.1:8082:8082"
     volumes:
       - identity_data:/identity
+    networks: [private]
+  academy:
+    build:
+      context: .
+    command: ["node","backend/academy.mjs","serve"]
+    env_file: backend/.env.academy.staging
+    environment:
+      ACADEMY_DB: /data/academy.sqlite
+      ACADEMY_MEDIA_ROOT: /media
+      ACADEMY_HOST: 0.0.0.0
+      ACADEMY_PORT: "8083"
+      MEMBERSHIP_VERIFY_URL: http://identity:8081/verify
+    volumes:
+      - education_data:/data
+      - education_media:/media:ro
+    ports:
+      - "127.0.0.1:8083:8083"
     networks: [private]
 networks:
   private:
@@ -65,3 +85,5 @@ volumes:
   model_storage:
   academy_data:
   identity_data:
+  education_data:
+  education_media:
