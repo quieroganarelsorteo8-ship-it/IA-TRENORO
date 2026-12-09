@@ -1,6 +1,7 @@
 """Private desktop knowledge console. Run locally, never as a public web service."""
 import json
 import math
+import unicodedata
 import os
 import subprocess
 import sys
@@ -37,7 +38,7 @@ def approved_payload(rows, decisions):
             raise ValueError("Revisá cada fragmento antes de publicar")
         if decision["state"] == "rejected":
             continue
-        text = " ".join(decision["text"].split())
+        text = " ".join(unicodedata.normalize("NFKC", decision["text"]).split())
         if not 25 <= len(text) <= 2500:
             raise ValueError("Cada fragmento aprobado debe contener entre 25 y 2500 caracteres")
         result.append({**row, "text":text, "approved":True})
@@ -94,7 +95,7 @@ class Console:
         ttk.Label(frame,textvariable=self.info).pack(anchor="w",pady=6)
         self.editor=Text(frame,height=12,wrap="word");self.editor.pack(fill="both",expand=True)
         bar=ttk.Frame(frame);bar.pack(fill="x",pady=8)
-        for title,fn in [("Anterior",lambda:self.move(-1)),("Siguiente",lambda:self.move(1)),("Aprobar texto",lambda:self.mark("approved")),("Rechazar",lambda:self.mark("rejected")),("Ver fotogramas",self.frames)]:
+        for title,fn in [("Anterior",lambda:self.move(-1)),("Siguiente",lambda:self.move(1)),("Aprobar texto",lambda:self.mark("approved")),("Rechazar",lambda:self.mark("rejected")),("Ver fotogramas",self.frames),("Guardar revisión",self.save_review)]:
             ttk.Button(bar,text=title,command=fn).pack(side="left",padx=3)
         bar=ttk.Frame(frame);bar.pack(fill="x")
         ttk.Button(bar,text="Exportar aprobados",command=self.export).pack(side="left")
@@ -140,6 +141,14 @@ class Console:
     def load(self,folder):
         self.manifest,self.rows=load_draft(folder); self.folder=folder;self.index=0
         self.decisions=[{"state":"pending","text":r["text"]} for r in self.rows]
+        review = folder / "review.json"
+        if review.exists():
+            saved = json.loads(review.read_text(encoding="utf-8"))
+            if saved.get("draft") != self.rows or len(saved.get("decisions", [])) != len(self.rows):
+                raise ValueError("La revisión guardada no coincide con el borrador")
+            if any(not isinstance(d,dict) or d.get("state") not in ("pending","approved","rejected") or not isinstance(d.get("text"),str) for d in saved["decisions"]):
+                raise ValueError("Revisión guardada inválida")
+            self.decisions=saved["decisions"]
         self.status.set("Borrador listo para revisión");self.show()
     def show(self):
         if not self.rows:return
@@ -151,10 +160,17 @@ class Console:
         if text!=d["text"]:d.update(text=text,state="pending")
     def move(self,n):
         if self.busy or not self.rows:return
-        self.capture();self.index=max(0,min(len(self.rows)-1,self.index+n));self.show()
+        self.capture();self.save_review();self.index=max(0,min(len(self.rows)-1,self.index+n));self.show()
     def mark(self,state):
         if self.busy or not self.rows:return
-        self.capture();self.decisions[self.index]["state"]=state;self.show()
+        self.capture();self.decisions[self.index]["state"]=state;self.save_review();self.show()
+    def save_review(self):
+        if self.busy or not self.rows:return
+        try:
+            self.capture()
+            write_json(self.folder/"review.json",{"draft":self.rows,"decisions":self.decisions})
+            self.status.set("Revisión guardada localmente")
+        except Exception as e:self.fail(str(e))
     def frames(self):
         if not self.folder:return
         folder=self.folder/"frames"
@@ -175,6 +191,7 @@ class Console:
         if self.busy:return
         try:
             data=self.payload()
+            self.save_review()
             if not messagebox.askyesno("Confirmar",f"Publicar {len(data)} fragmentos de nivel {self.manifest['level']} en los espacios autorizados?"):return
             def task():
                 with tempfile.TemporaryDirectory() as tmp:
