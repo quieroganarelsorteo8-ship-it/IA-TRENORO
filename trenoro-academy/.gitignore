@@ -1,0 +1,20 @@
+# Private material / local credentials
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+**/node_modules/
+**/dist/
+**/__pycache__/
+/data/
+/private/
+/knowledge.json
+/approved-segments.json
+*.mp4
+*.mov
+*.mkv
+*.srt
+*.vtt
+*.zip
