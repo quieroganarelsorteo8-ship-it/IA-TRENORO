@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test tutor.test.mjs lab.test.mjs knowledge.test.mjs usage.test.mjs evaluation.test.mjs registry-backup.test.mjs concurrency.test.mjs",
+    "test": "node --test tutor.test.mjs lab.test.mjs knowledge.test.mjs usage.test.mjs evaluation.test.mjs registry-backup.test.mjs concurrency.test.mjs identity.test.mjs accounts.test.mjs academy.test.mjs",
     "start": "node --env-file-if-exists=.env tutor.mjs",
     "bootstrap": "node --env-file-if-exists=.env knowledge.mjs bootstrap"
   }
