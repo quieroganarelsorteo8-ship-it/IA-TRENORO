@@ -33,11 +33,10 @@ def load_draft(folder):
 def publisher(command, *args):
     backend = ROOT / "backend"
     env = os.environ.copy()
-    env.setdefault("KNOWLEDGE_REGISTRY", str(Path.home()/".trenoro-private"/"knowledge.json"))
     result = subprocess.run(["node","--env-file-if-exists=.env","knowledge.mjs",command,*map(str,args)],
                             cwd=backend,env=env,capture_output=True,text=True,timeout=3600)
     if result.returncode:
-        raise RuntimeError("La operación no se completó. Puede haber publicación parcial; revisá el registro antes de reintentar.")
+        raise RuntimeError("La operación no se completó. Revisá la configuración, el registro de publicaciones y el estado de limpieza antes de reintentar.")
     return result.stdout
 
 class Console:
