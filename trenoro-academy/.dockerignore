@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!backend/
+!backend/*.mjs
+backend/*.test.mjs
+backend/lab.mjs
+backend/smoke.mjs
