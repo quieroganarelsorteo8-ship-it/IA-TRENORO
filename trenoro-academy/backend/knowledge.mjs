@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir, rename, rmdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { api, workspaces, normalize, approvedExcerpt } from './tutor.mjs';
+import { api, workspaces, normalize, approvedExcerpt, queryTutor } from './tutor.mjs';
 const env = process.env;
 const file = env.KNOWLEDGE_REGISTRY || '/data/knowledge.json';
 const spaces = workspaces(env);
@@ -31,7 +31,7 @@ function validateSegment(segment) {
       typeof segment.text !== 'string' || normalize(segment.text).length < 25 || normalize(segment.text).length > 2500 ||
       segment.approved !== true) throw new Error('Each segment needs lesson, level 1-3, startSeconds, text (25-2500 chars), approved:true');
 }
-async function publish(segment, registry) {
+async function publish(segment, registry, staged) {
   validateSegment(segment);
   const text = normalize(segment.text);
   if (registry.some(r => r.published && r.level === segment.level && r.lesson === segment.lesson && r.startSeconds === segment.startSeconds && r.text === text)) return;
@@ -61,7 +61,7 @@ async function publish(segment, registry) {
       if (!probe.results?.some(r => r.metadata?.title === marker && approvedExcerpt(r.text, text))) throw new Error('Embedding verification failed for ' + slug);
     }
     registry.push({ marker, lesson: segment.lesson.trim(), level: segment.level, startSeconds: segment.startSeconds, text, published: true, locations });
-    await save(registry);
+    staged.push({ locations, targets });
   } catch (error) {
     for (const slug of attempted) { try { await api('/workspace/' + slug + '/update-embeddings', { adds: [], deletes: locations }); } catch {} }
     throw error;
@@ -73,20 +73,41 @@ async function revoke(marker, registry) {
   if (!record) throw new Error('Unknown marker');
   record.published = false;
   await save(registry); // deny access before deleting any vectors
-  for (const slug of spaces) await api('/workspace/' + slug + '/update-embeddings', { adds: [], deletes: record.locations });
+  const failures = [];
+  for (const slug of spaces) {
+    try { const result = await api('/workspace/' + slug + '/update-embeddings', { adds: [], deletes: record.locations }); if (!result.workspace || result.message) throw Error('Deletion failed'); }
+    catch { failures.push(slug); }
+  }
+  if (failures.length) throw Error('Access revoked; vector cleanup pending in: ' + failures.join(', '));
 }
 await mkdir(dirname(file), { recursive: true, mode: 0o700 });
 const lock = file + '.lock';
 await mkdir(lock, { mode: 0o700 });
 try {
-  const [command, arg] = process.argv.slice(2);
+  const [command, arg, question] = process.argv.slice(2);
   if (command === 'bootstrap') await bootstrap();
   else if (command === 'publish') {
     const segments = JSON.parse(await readFile(arg, 'utf8'));
     if (!Array.isArray(segments) || !segments.length) throw new Error('Provide an array of approved segments');
     segments.forEach(validateSegment);
     const registry = await load();
-    for (const segment of segments) await publish(segment, registry);
+    const staged = [];
+    try {
+      for (const segment of segments) await publish(segment, registry, staged);
+      await save(registry); // commit visibility for the whole batch at once
+    } catch (error) {
+      for (const item of staged) for (const slug of item.targets) {
+        try { await api('/workspace/' + slug + '/update-embeddings', { adds: [], deletes: item.locations }); } catch {}
+      }
+      throw error;
+    }
   } else if (command === 'revoke') await revoke(arg, await load());
-  else throw new Error('Use bootstrap | publish /path/segments.json | revoke marker');
+  else if (command === 'list') {
+    console.log(JSON.stringify((await load()).map(({marker,lesson,level,startSeconds,published})=>({marker,lesson,level,startSeconds,published})),null,2));
+  } else if (command === 'query') {
+    if (!['basic','pro','elite'].includes(arg)) throw Error('Invalid test membership');
+    // Only available through this private administrator CLI; never expose as a student endpoint.
+    const result=await queryTutor(question,{userId:'local-admin-lab',academyPlan:arg,active:true},{env,loadRegistry:load});
+    console.log(JSON.stringify(result,null,2));
+  } else throw new Error('Use bootstrap | publish /path/segments.json | revoke marker | list | query plan question');
 } finally { await rmdir(lock); }
